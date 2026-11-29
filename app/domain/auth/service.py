@@ -46,6 +46,7 @@ from app.domain.auth.repository import RedisRefreshTokenRepository, RefreshToken
 from app.domain.auth.tokens import issue_token_pair
 from app.domain.users.models import User
 from app.domain.users.repository import UserRepository
+from app.domain.users.signup_notify import announce_new_user
 
 logger = get_logger(__name__)
 
@@ -168,6 +169,8 @@ class AuthService:
         user.email_verified = True
         await self.session.commit()
         logger.info("email_verified", user_id=str(user_id))
+        # 이메일 가입은 인증 완료 = 가입 완료로 본다 (위의 "이미 인증됨" 재클릭은 알리지 않음)
+        await announce_new_user(self.user_repo, user)
         return True
 
     async def check_email_available(self, email: str) -> bool:
