@@ -116,6 +116,15 @@ class UserRepository:
         )
         return result.scalar_one()
 
+    async def count_verified_active(self) -> int:
+        """가입 알림의 "총 사용자 수" — 삭제 안 됐고 인증 마친(로그인 가능한) 사용자."""
+        result = await self.session.execute(
+            select(func.count(User.id)).where(
+                User.deleted_at.is_(None), User.email_verified.is_(True)
+            )
+        )
+        return result.scalar_one()
+
     # ── 닉네임 자동 suffix (⭐ Day 12 추가) ──
 
     async def find_available_nickname(

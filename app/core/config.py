@@ -164,6 +164,10 @@ class Settings(BaseSettings):
     smtp_user: str = Field(default="")  # Gmail 주소 (Secret 주입)
     smtp_password: str = Field(default="")  # Gmail 앱 비밀번호 (Secret 주입)
     smtp_from_name: str = Field(default="Clog")
+
+    # ── Discord 가입 알림 (2026-11-29) ──
+    # 웹훅 URL(비밀, prod 만 Secret 주입). 비어 있으면 알림 꺼짐(dev·로컬·CI 기본)
+    discord_signup_webhook_url: str = Field(default="")
     # 이메일 인증 토큰 유효시간 (초). 기본 24시간
     email_verify_ttl_seconds: int = Field(default=86400)
     # 비밀번호 찾기: 6자리 코드 유효시간 (초). 기본 3분(시안 카운트다운과 동일)

@@ -30,6 +30,7 @@ from app.domain.auth.state_repository import OAuthState, OAuthStateRepository
 from app.domain.auth.tokens import issue_token_pair
 from app.domain.users.models import User
 from app.domain.users.repository import UserRepository
+from app.domain.users.signup_notify import announce_new_user
 from app.infra.kakao import KakaoOAuthClient
 
 logger = get_logger(__name__)
@@ -267,4 +268,5 @@ class KakaoOAuthService:
             nickname=nickname,
             nickname_was_modified=(nickname != base_nickname),
         )
+        await announce_new_user(self.user_repo, user)
         return user, True
