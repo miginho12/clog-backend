@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/miginho12/clog-backend/compare/v1.0.2...v1.1.0) (2026-11-29)
+
+
+### 기능
+
+* **auth:** 가입 완료 시 Discord 웹훅으로 운영자 알림 ([#18](https://github.com/miginho12/clog-backend/issues/18)) ([23c50df](https://github.com/miginho12/clog-backend/commit/23c50df6427c7a1c0a05e96cf4ee7a9b035ddad1))
+
 ## [1.0.2](https://github.com/miginho12/clog-backend/compare/v1.0.1...v1.0.2) (2026-11-12)
 
 
