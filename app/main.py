@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
-from arq import create_pool
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi.middleware import SlowAPIMiddleware
@@ -28,8 +27,9 @@ from app.api.routes import (
 from app.core.config import get_settings
 from app.core.logging import get_logger, setup_logging
 from app.core.metrics import PrometheusMiddleware, metrics
-from app.core.rate_limit import limiter
+from app.core.rate_limit import exempt, limiter
 from app.infra.db.engine import close_engine, init_engine
+from app.infra.queue import open_pool_or_none
 from app.infra.redis import close_redis, init_redis
 from app.worker import _redis_settings
 
@@ -59,14 +59,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     httpx_client = httpx.AsyncClient(timeout=10.0)
     app.state.http_client = httpx_client
     # ARQ 작업 큐 pool (영상 트랜스코딩 enqueue 용)
-    app.state.arq_pool = await create_pool(_redis_settings())
+    # 2026-11-30 (카오스 실험1): Redis 가 없으면 None 으로 기동 — 예외로 앱 전체가
+    # 뜨지 못해 CrashLoop 이 되던 문제. enqueue 시 app.infra.queue 가 재연결한다.
+    app.state.arq_pool = await open_pool_or_none(_redis_settings())
 
     logger.info("app_started")
 
     yield
 
     logger.info("app_shutting_down")
-    await app.state.arq_pool.aclose()
+    if app.state.arq_pool is not None:
+        await app.state.arq_pool.aclose()
     await httpx_client.aclose()
     await close_redis()
     await close_engine()
@@ -94,7 +97,8 @@ def create_app() -> FastAPI:
 
     # ⭐ Day 15: Prometheus metrics (L1 B: starlette-prometheus → app.core.metrics, ADR-093)
     app.add_middleware(PrometheusMiddleware)
-    app.add_route("/metrics", metrics)
+    # limiter 제외: Redis 장애 중에도 메트릭 수집이 끊기지 않게 (2026-11-30, 카오스 실험1)
+    app.add_route("/metrics", exempt(metrics))
 
     # ── CORS (Day 14 ⭐ 강화) ──
     # 명시된 origin 만 허용 (Day 13 까지 allow_origins=["*"] 였다면 강화)

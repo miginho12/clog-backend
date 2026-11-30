@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from app.core.config import get_settings
-from app.core.rate_limit import RateLimits, limiter
+from app.core.rate_limit import exempt
 from app.infra.db.engine import get_engine
 from app.infra.redis import get_redis
 
@@ -36,11 +36,12 @@ class HealthReadyResponse(BaseModel):
     response_model=HealthLiveResponse,
     summary="Liveness probe",
 )
-@limiter.limit(RateLimits.HEALTH)
+@exempt
 async def health_live(request: Request) -> HealthLiveResponse:
-    """프로세스 동작 여부.
+    """프로세스 동작 여부 — 외부 의존성을 일절 보지 않는다.
 
-    Rate limit 1000/min — 실제 무제한.
+    2026-11-30 (카오스 실험1): rate limiter(Redis 저장소)를 거치면 Redis 장애가
+    liveness 500 → kubelet 재시작으로 번졌다. 그래서 limiter 에서 제외한다.
     """
     settings = get_settings()
     return HealthLiveResponse(
@@ -57,9 +58,15 @@ async def health_live(request: Request) -> HealthLiveResponse:
     response_model=HealthReadyResponse,
     summary="Readiness probe",
 )
-@limiter.limit(RateLimits.HEALTH)
+@exempt
 async def health_ready(request: Request) -> HealthReadyResponse:
-    """의존성 (DB, Redis) 상태 포함."""
+    """트래픽을 받아도 되는지 — DB 만 필수, Redis 는 degraded 로 표시.
+
+    2026-11-30 (카오스 실험1): Redis 는 로그인·토큰 갱신·업로드 큐에만 필요하고
+    피드·프로필 조회는 JWT 만으로 동작한다. 모든 Pod 가 같은 Redis 를 쓰므로
+    Redis 장애 시 Pod 를 빼도 넘겨받을 Pod 가 없다 → 빼지 않고 부분 기능으로 버틴다.
+    DB 가 죽으면 503 (기존과 동일). limiter 는 liveness 와 같은 이유로 제외.
+    """
     import asyncio
 
     settings = get_settings()
@@ -77,15 +84,15 @@ async def health_ready(request: Request) -> HealthReadyResponse:
     async def _check_redis() -> None:
         try:
             redis = get_redis()
-            await redis.ping()
+            # 응답 없는 Redis(패킷 DROP)에서도 probe 제한(3초) 안에 끝나도록 상한 1초
+            await asyncio.wait_for(redis.ping(), timeout=1.0)
             dependencies["redis"] = "ok"
         except Exception as e:
             dependencies["redis"] = f"error: {type(e).__name__}"
 
     await asyncio.gather(_check_db(), _check_redis())
 
-    all_ok = all(v == "ok" for v in dependencies.values())
-    if not all_ok:
+    if dependencies.get("database") != "ok":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
@@ -95,7 +102,7 @@ async def health_ready(request: Request) -> HealthReadyResponse:
         )
 
     return HealthReadyResponse(
-        status="ready",
+        status="ready" if dependencies.get("redis") == "ok" else "degraded",
         app=settings.app_name,
         version=settings.app_version,
         environment=settings.environment,

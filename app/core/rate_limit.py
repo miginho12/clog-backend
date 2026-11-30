@@ -6,7 +6,7 @@ slowapi (https://github.com/laurentS/slowapi) 를 사용:
 - IP 기반 + 인증 기반 키 가능
 
 [정책 (엔드포인트별 차등)]
-- /health/*           : 1000/minute  (사실상 무제한)
+- /health/*, /metrics : 제외 (limiter.exempt — Redis 장애가 probe·수집으로 번지지 않게, 2026-11-30)
 - /auth/kakao/login   : 10/minute    (CSRF + 부하 보호)
 - /auth/kakao/callback: 30/minute    (정상 흐름 여유)
 - /auth/refresh       : 30/minute
@@ -19,6 +19,9 @@ slowapi (https://github.com/laurentS/slowapi) 를 사용:
 - 인증 안된 요청: IP 기반
 - 인증된 요청: user_id 기반 (IP 우회 방지)
 """
+
+from collections.abc import Callable
+from typing import Any, cast
 
 from fastapi import Request
 from slowapi import Limiter
@@ -63,6 +66,13 @@ def _get_storage_uri() -> str:
 limiter = Limiter(
     key_func=_key_func,
     storage_uri=_get_storage_uri(),
+    # 2026-11-30 (카오스 실험1): Redis 장애 시 모든 요청이 500 이 되던 문제 →
+    # Pod 메모리 저장소로 같은 한도를 계속 적용하고, Redis 가 돌아오면 slowapi 가
+    # 지수 백오프로 재확인해 자동 복귀한다. 미들웨어가 동기 호출이라 장애 시
+    # 이벤트 루프가 오래 막히지 않도록 소켓 타임아웃을 1초로 짧게 둔다.
+    in_memory_fallback_enabled=True,
+    # slowapi 힌트는 Dict[str, str] 이지만 값은 redis 클라이언트 숫자 인자로 그대로 전달된다
+    storage_options={"socket_connect_timeout": 1, "socket_timeout": 1},  # type: ignore[dict-item]
     # 기본 정책 (각 엔드포인트 데코레이터 없을 때)
     default_limits=["100/minute"],
     # X-RateLimit-* 헤더는 보내지 않음(False). 켜려면 엔드포인트가 Response 인자를 받아야 함
@@ -70,12 +80,14 @@ limiter = Limiter(
 )
 
 
+def exempt[F: Callable[..., Any]](func: F) -> F:
+    """limiter.exempt 의 타입 보존 래퍼 (slowapi 의 exempt 는 타입 힌트가 없다)."""
+    return cast(F, limiter.exempt(func))  # type: ignore[no-untyped-call]
+
+
 # 정책 상수 (가독성)
 class RateLimits:
     """엔드포인트별 rate limit 정책."""
-
-    # 헬스체크 (사실상 무제한)
-    HEALTH = "1000/minute"
 
     # OAuth (CSRF + 부하 보호)
     KAKAO_LOGIN = "10/minute"
