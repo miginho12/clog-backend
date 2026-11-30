@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/miginho12/clog-backend/compare/v1.1.0...v1.1.1) (2026-11-30)
+
+
+### 버그 수정
+
+* Redis 장애 시 degraded 모드로 버티기 (카오스 실험1 후속) ([#21](https://github.com/miginho12/clog-backend/issues/21)) ([ba84422](https://github.com/miginho12/clog-backend/commit/ba844220a243a996fbb7473f65a1beecb8bd7a4b))
+
 ## [1.1.0](https://github.com/miginho12/clog-backend/compare/v1.0.2...v1.1.0) (2026-11-29)
 
 
