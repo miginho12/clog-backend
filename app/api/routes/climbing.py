@@ -26,6 +26,8 @@ from app.domain.climbing.schemas import (
     ClimbingLogResponse,
     ClimbingLogUpdate,
 )
+from app.infra.queue import enqueue_or_log
+from app.worker import _redis_settings
 
 router = APIRouter(prefix="/climbing-logs", tags=["climbing"])
 
@@ -48,11 +50,10 @@ async def create_climbing_log(
     log = await service.create_log(
         user_id=user.id, data=payload.model_dump()
     )
-    # 영상이면 트랜스코딩 작업을 큐에 등록 (워커가 백그라운드 처리)
+    # 영상이면 트랜스코딩 작업을 큐에 등록 (워커가 백그라운드 처리).
+    # 큐 장애 시 실패를 로그로만 남긴다 — 이유는 app.infra.queue 모듈 docstring.
     if log.media_status == "processing":
-        await request.app.state.arq_pool.enqueue_job(
-            "transcode_video", str(log.id)
-        )
+        await enqueue_or_log(request.app, _redis_settings(), "transcode_video", str(log.id))
     return ClimbingLogResponse.model_validate(log)
 
 
