@@ -13,6 +13,10 @@ from typing import Any
 
 import structlog
 from arq.connections import RedisSettings
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 # 전체 ORM 모델 로드 — FK 참조(notifications→comments 등) 해결을 위해
 # 모든 테이블이 SQLAlchemy 레지스트리에 등록되어야 함 (API 의 main.py 와 동일)
@@ -66,13 +70,43 @@ def _redis_settings() -> RedisSettings:
     )
 
 
+def _worker_redis_settings() -> RedisSettings:
+    """워커 전용: Redis 장애 동안 죽지 않고 기다렸다가 회복되면 바로 이어서 처리한다.
+
+    카오스 실험1(2026-11-29): arq 기본값(기동 5회x1초 재시도, 실행 중 재시도 없음)이라
+    Redis 가 끊기면 워커가 종료 → 재기동도 10초 안에 실패 → CrashLoopBackOff(최대 5분 대기)로
+    재시작 6회, Redis 회복 후에도 수 분 늦게 복귀했다.
+    API 는 빨리 실패해야 하므로(degraded 기동·요청 지연 방지) _redis_settings() 를 그대로 쓴다.
+    """
+    s = _redis_settings()
+    # 실행 중: 연결 오류는 0.5→1→…→10초 간격으로 30회(약 4~5분) 재시도하고, Redis 가 돌아오면
+    # 10초 안에 이어간다. 명령 도중 끊긴 경우는 명령 재시도 안에서 재연결 재시도가 겹쳐 최악 약 2시간까지
+    # 기다린 뒤 종료(→ 재기동, 아래 기동 설정). 즉 워커는 사실상 Redis 회복을 기다린다 — 큐 없이는
+    # 할 일이 없으므로 의도한 동작이고, 장애 탐지는 재시작 횟수가 아니라 Redis/ready 알림으로 한다.
+    # OSError 포함 근거: 풀에서 연결을 꺼낼 때 끊김을 알아채면(ensure_connection) redis-py 5.3 은
+    # 명령 재시도 밖에서 connect() 를 부르고, 그 안의 재시도는 연결 거부(OSError)를 대상에 넣지 않아
+    # 즉시 예외가 난다. 0.5초마다 큐를 조회하는 워커는 장애 중 대부분 이 경로를 탄다
+    # (scripts/verify_worker_redis_retry.py 에서 재현·확인).
+    s.retry = Retry(
+        ExponentialBackoff(cap=10, base=0.5),
+        retries=30,
+        # 타입 선언은 RedisError 만 받지만 구현은 isinstance 비교라 OSError 도 동작(검증 스크립트 idle 경로)
+        supported_errors=(RedisConnectionError, RedisTimeoutError, OSError),  # type: ignore[arg-type]
+    )
+    s.retry_on_error = [RedisConnectionError, RedisTimeoutError]
+    # 기동: 위 재시도가 arq create_pool 의 ping 안에서도 돌아 시도 1번이 약 4~5분을 기다린다.
+    # arq 재시도는 1회만(그 사이 경고 로그 1줄) → 최악 약 9분 뒤 종료. 크게 잡으면 곱으로 몇 시간이 된다.
+    s.conn_retries = 1
+    return s
+
+
 class WorkerSettings:
     """ARQ 워커 설정 (arq app.worker.WorkerSettings 로 실행)."""
 
     functions = [transcode_video]
     on_startup = on_startup
     on_shutdown = on_shutdown
-    redis_settings = _redis_settings()
+    redis_settings = _worker_redis_settings()
     max_jobs = get_settings().transcode_max_jobs
     job_timeout = get_settings().transcode_timeout + 120
     max_tries = 2
