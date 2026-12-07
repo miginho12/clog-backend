@@ -67,6 +67,14 @@ REQUESTS_IN_PROGRESS = Gauge(
     "Gauge of requests by method currently being processed",
     ["method"],
 )
+# 2026-12-07 (카오스 실험1 탐지 공백): Redis 장애가 ready=degraded 로만 드러나 알림이 0건이었다.
+# /health/ready(readiness probe, 10초 간격)의 의존성 확인 결과를 그대로 남겨 gitops 룰
+# ClogDependencyDown 이 쓴다. 앱이 실제로 겪는 상태라 네트워크 단절도 잡힌다(redis_exporter 는 못 잡음).
+DEPENDENCY_UP = Gauge(
+    "clog_dependency_up",
+    "1 if the dependency answered the last readiness check, else 0",
+    ["dependency"],
+)
 
 
 def path_template(request: Request) -> str:
