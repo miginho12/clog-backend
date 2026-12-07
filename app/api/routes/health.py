@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from app.core.config import get_settings
+from app.core.metrics import DEPENDENCY_UP
 from app.core.rate_limit import exempt
 from app.infra.db.engine import get_engine
 from app.infra.redis import get_redis
@@ -91,6 +92,9 @@ async def health_ready(request: Request) -> HealthReadyResponse:
             dependencies["redis"] = f"error: {type(e).__name__}"
 
     await asyncio.gather(_check_db(), _check_redis())
+    # 503 을 던지기 전에 기록한다 (DB 장애도 지표에 남도록)
+    for name in ("database", "redis"):
+        DEPENDENCY_UP.labels(dependency=name).set(1 if dependencies.get(name) == "ok" else 0)
 
     if dependencies.get("database") != "ok":
         raise HTTPException(

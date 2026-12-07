@@ -66,9 +66,11 @@ def run() -> None:
         check("dependencies.redis 는 error", str(deps.get("redis", "")).startswith("error"))
         check(f"ready 응답이 probe 제한(3s) 안 ({elapsed:.2f}s)", elapsed < 3.0)
 
-        # ── 4. /metrics: limiter 제외 → 수집 유지 ──
+        # ── 4. /metrics: limiter 제외 → 수집 유지 + 의존성 게이지(알림 ClogDependencyDown 근거) ──
         r = client.get("/metrics")
         check("/metrics 200", r.status_code == 200)
+        check("clog_dependency_up redis=0 노출", 'clog_dependency_up{dependency="redis"} 0.0' in r.text)
+        check("clog_dependency_up database=1 노출", 'clog_dependency_up{dependency="database"} 1.0' in r.text)
 
         # ── 5. 일반 엔드포인트: limiter 가 메모리 저장소로 대체되어 500 이 아님 ──
         codes_list = [client.get("/").status_code for _ in range(101)]
@@ -91,6 +93,8 @@ def run() -> None:
         finally:
             health.get_engine = original_get_engine
         check("DB 장애 시 /health/ready 503", r.status_code == 503)
+        check("DB 장애도 게이지에 기록 (503 전에 set)",
+              'clog_dependency_up{dependency="database"} 0.0' in client.get("/metrics").text)
 
     # ── 7. enqueue: 큐 장애 시 예외 없이 False (요청은 성공으로 둔다) ──
     async def _enqueue() -> tuple[bool, float]:

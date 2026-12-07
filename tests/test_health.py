@@ -40,3 +40,11 @@ def test_readiness(client: TestClient) -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ready"
+
+
+def test_readiness_records_dependency_gauge(client: TestClient) -> None:
+    """ready 확인 결과가 /metrics 의 clog_dependency_up 으로 노출된다 (gitops 룰 ClogDependencyDown)."""
+    client.get("/health/ready")
+    body = client.get("/metrics").text
+    assert 'clog_dependency_up{dependency="database"} 1.0' in body
+    assert 'clog_dependency_up{dependency="redis"} 1.0' in body
