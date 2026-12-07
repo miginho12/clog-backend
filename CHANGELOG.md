@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.0](https://github.com/miginho12/clog-backend/compare/v1.1.1...v1.2.0) (2026-12-07)
+
+
+### 기능
+
+* **metrics:** readiness 의존성 확인 결과를 clog_dependency_up 게이지로 노출 ([#27](https://github.com/miginho12/clog-backend/issues/27)) ([68bea01](https://github.com/miginho12/clog-backend/commit/68bea0153b0719c02f1583994a294334a26af6ae))
+
+
+### 버그 수정
+
+* **worker:** Redis 장애 동안 종료하지 않고 기다렸다가 회복 즉시 이어가기 (카오스 실험1 후속) ([#23](https://github.com/miginho12/clog-backend/issues/23)) ([17f308a](https://github.com/miginho12/clog-backend/commit/17f308a6a82c3a0d65583e1009a89425f1feacde))
+
 ## [1.1.1](https://github.com/miginho12/clog-backend/compare/v1.1.0...v1.1.1) (2026-11-30)
 
 
