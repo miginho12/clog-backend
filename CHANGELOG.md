@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/miginho12/clog-backend/compare/v1.2.0...v1.2.1) (2026-12-08)
+
+
+### 버그 수정
+
+* **health:** 응답 없는 DB 에서도 readiness DB 확인을 2초에 끊어 게이지·알림이 동작하게 ([#28](https://github.com/miginho12/clog-backend/issues/28)) ([65d823c](https://github.com/miginho12/clog-backend/commit/65d823c691d13c0329e281252e59b8d13588abda))
+
 ## [1.2.0](https://github.com/miginho12/clog-backend/compare/v1.1.1...v1.2.0) (2026-12-07)
 
 
