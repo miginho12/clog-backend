@@ -15,12 +15,16 @@
 import asyncio
 import sys
 import time
+from typing import Any
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
+from redis.backoff import NoBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+from structlog.testing import capture_logs
 
-from app.worker import WorkerSettings, _redis_settings, _worker_redis_settings
+from app.worker import WorkerSettings, _LoggingRetry, _redis_settings, _worker_redis_settings
 
 GREEN = "\033[92m"
 RED = "\033[91m"
@@ -81,6 +85,19 @@ class Proxy:
         await asyncio.gather(pipe(cr, uw), pipe(ur, cw))
 
 
+def events(logs: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    return [e for e in logs if e.get("event") == name]
+
+
+def check_logs(where: str, logs: list[dict[str, Any]]) -> None:
+    """2026-12-08 재시도 로그: 장애 중 기다리는 게 보이고(retrying), 회복이 남고(recovered), 줄 수가 제한된다."""
+    retrying, recovered = events(logs, "worker_redis_retrying"), events(logs, "worker_redis_recovered")
+    waited = max((e["waited_s"] for e in recovered), default=0)
+    check(f"로그({where}): retrying {len(retrying)}줄 → recovered (최장 대기 {waited}초)",
+          len(retrying) >= 1 and len(recovered) >= 1 and waited >= OUTAGE_S - 2)
+    check(f"로그({where}): 12초 장애에 retrying {len(retrying)}줄 ≤ 10 (첫 실패·5회마다만)", len(retrying) <= 10)
+
+
 def via(proxy: Proxy, s: RedisSettings) -> RedisSettings:
     s.host, s.port = "127.0.0.1", proxy.port
     return s
@@ -117,15 +134,17 @@ async def run() -> None:
     # ── 2. 기동: Redis 가 OUTAGE_S 동안 없을 때 ──
     await proxy.stop()
     restart = asyncio.create_task(restart_after(proxy, OUTAGE_S))
-    (wpool, wt, _), (apool, at, aerr) = await asyncio.gather(
-        connect(via(proxy, _worker_redis_settings())),
-        connect(via(proxy, _redis_settings())),
-    )
+    with capture_logs() as logs:
+        (wpool, wt, _), (apool, at, aerr) = await asyncio.gather(
+            connect(via(proxy, _worker_redis_settings())),
+            connect(via(proxy, _redis_settings())),
+        )
     await restart
     check(f"기동: 기본 설정은 {OUTAGE_S}초 장애를 못 버티고 실패 ({aerr}, {at:.1f}초) — 실험1의 종료 원인",
           apool is None)
     check(f"기동: 워커 설정은 기다렸다가 회복 후 연결 ({wt:.1f}초)",
           wpool is not None and OUTAGE_S <= wt < OUTAGE_S + 5)
+    check_logs("기동", logs)
     if apool is not None:
         await apool.aclose()
     if wpool is None:
@@ -156,16 +175,34 @@ async def run() -> None:
         await asyncio.sleep(settle)
         restart = asyncio.create_task(restart_after(proxy, OUTAGE_S))
         t0 = time.monotonic()
-        try:
-            # arq 메인 루프가 매번 호출하는 명령과 같은 종류
-            got = await wpool.zrangebyscore(PROBE_KEY, min=float("-inf"), max=float("inf"))
-            werr = ""
-        except Exception as e:  # noqa: BLE001
-            got, werr = None, type(e).__name__
+        with capture_logs() as logs:
+            try:
+                # arq 메인 루프가 매번 호출하는 명령과 같은 종류
+                got = await wpool.zrangebyscore(PROBE_KEY, min=float("-inf"), max=float("inf"))
+                werr = ""
+            except Exception as e:  # noqa: BLE001
+                got, werr = None, type(e).__name__
         t = time.monotonic() - t0
         await restart
         check(f"실행 중({path}): 워커 설정은 예외 없이 기다렸다가 회복 후 결과 반환 ({werr or 'ok'}, {t:.1f}초)",
               got == [] and OUTAGE_S - 1 <= t < OUTAGE_S + 12)
+        check_logs(f"실행 중 {path}", logs)
+
+    # ── 4. 한도 소진: 재시도를 다 쓰면 exhausted 로그를 남기고 예외 (재실험2 의 1회 종료가 이 경로) ──
+    short = via(proxy, _worker_redis_settings())
+    # 대상 오류는 워커 설정과 같게(OSError 포함) — 빠지면 연결 거부가 재시도 없이 바로 실패해 이 경로를 못 탄다
+    short.retry = _LoggingRetry(
+        NoBackoff(), retries=2,
+        supported_errors=(RedisConnectionError, RedisTimeoutError, OSError),  # type: ignore[arg-type]
+    )
+    short.conn_retries = 0
+    await proxy.stop()
+    with capture_logs() as logs:
+        pool, _, err = await connect(short)
+    ex = events(logs, "worker_redis_retry_exhausted")
+    check(f"한도 소진: 예외({err or '없음'}) + exhausted 로그 (attempts={ex[0]['attempts'] if ex else '-'})",
+          pool is None and err != "" and len(ex) >= 1 and ex[0]["attempts"] == 3)
+    await proxy.start()
 
     await wpool.aclose()
     await bpool.aclose()
