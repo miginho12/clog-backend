@@ -1,5 +1,6 @@
 """Health check 엔드포인트."""
 
+import asyncio
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -13,6 +14,12 @@ from app.infra.db.engine import get_engine
 from app.infra.redis import get_redis
 
 router = APIRouter(prefix="/health", tags=["health"])
+
+
+def _consume_result(task: asyncio.Future[None]) -> None:
+    """백그라운드로 정리되는 DB 확인 작업의 예외를 회수 ("exception was never retrieved" 경고 방지)."""
+    if not task.cancelled():
+        task.exception()
 
 
 class HealthLiveResponse(BaseModel):
@@ -68,16 +75,28 @@ async def health_ready(request: Request) -> HealthReadyResponse:
     Redis 장애 시 Pod 를 빼도 넘겨받을 Pod 가 없다 → 빼지 않고 부분 기능으로 버틴다.
     DB 가 죽으면 503 (기존과 동일). limiter 는 liveness 와 같은 이유로 제외.
     """
-    import asyncio
-
     settings = get_settings()
     dependencies: dict[str, str] = {}
 
+    async def _select_one() -> None:
+        engine = get_engine()
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
     async def _check_db() -> None:
         try:
-            engine = get_engine()
-            async with engine.connect() as conn:
-                await conn.execute(text("SELECT 1"))
+            # 2026-12-08: 응답 없는 DB(패킷 DROP)에서는 새 연결(asyncpg 기본 60초)·풀 연결(TCP 재전송 한도)
+            # 모두 probe 제한(3초)을 훌쩍 넘겨 끝나지 않아 게이지가 마지막 값 1 로 남았다 → 알림 0.
+            # Redis 와 병렬이라 상한 2초면 probe 안에 끝난다 (scripts/verify_ready_db_timeout.py)
+            # wait_for 가 아니라 wait: wait_for 는 취소 후 정리(응답 없는 연결의 반납·종료)까지 기다려
+            # 검증에서 4초가 걸렸다 → 기한은 결과에만 걸고, 취소된 작업의 정리는 백그라운드로 둔다
+            task = asyncio.ensure_future(_select_one())
+            done, _ = await asyncio.wait({task}, timeout=2.0)
+            if not done:
+                task.cancel()
+                task.add_done_callback(_consume_result)
+                raise TimeoutError("database check exceeded 2s")
+            task.result()
             dependencies["database"] = "ok"
         except Exception as e:
             dependencies["database"] = f"error: {type(e).__name__}"
