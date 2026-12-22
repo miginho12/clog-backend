@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/miginho12/clog-backend/compare/v1.2.1...v1.3.0) (2026-12-22)
+
+
+### 기능
+
+* **worker:** Redis 재시도 경과를 로그로 남김 (retrying·recovered·retry_exhausted) ([#30](https://github.com/miginho12/clog-backend/issues/30)) ([8762f17](https://github.com/miginho12/clog-backend/commit/8762f17c02d51613c163f6c69c76e1ceaa14684f))
+
 ## [1.2.1](https://github.com/miginho12/clog-backend/compare/v1.2.0...v1.2.1) (2026-12-08)
 
 
