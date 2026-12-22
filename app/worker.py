@@ -8,14 +8,17 @@
 - 태스크마다 새 DB 세션 + 서비스 조립
 """
 
+import time
 import uuid
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 import structlog
 from arq.connections import RedisSettings
 from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 # 전체 ORM 모델 로드 — FK 참조(notifications→comments 등) 해결을 위해
@@ -70,6 +73,60 @@ def _redis_settings() -> RedisSettings:
     )
 
 
+T = TypeVar("T")
+
+
+class _LoggingRetry(Retry):
+    """재시도 경과를 로그로 남기는 Retry (2026-12-08).
+
+    재실험2(12-06)에서 워커가 장애 6.5분 동안 로그 한 줄 없이 기다리다 회복 2초 뒤 종료해,
+    재시도 한도를 다 썼는지 로그로 증명할 수 없었다. redis-py 의 재시도 루프는 그대로 쓰고
+    실패마다 불리는 fail 콜백만 감싼다(루프를 복사하지 않아 redis-py 내부 변경에 덜 묶인다).
+    - worker_redis_retrying (warning): 첫 실패, 이후 5회마다 — 30회 한도면 장애당 약 7줄
+    - worker_redis_recovered (info) / worker_redis_retry_exhausted (error): 시도 수·기다린 초
+    연결마다 deepcopy 되지만 상태는 호출별 지역 변수라 연결·호출이 겹쳐도 섞이지 않는다.
+    """
+
+    async def call_with_retry(
+        self, do: Callable[[], Awaitable[T]], fail: Callable[[RedisError], Any]
+    ) -> T:
+        failures = 0
+        started = 0.0
+
+        async def logged_fail(error: RedisError) -> None:
+            nonlocal failures, started
+            failures += 1
+            if failures == 1:
+                started = time.monotonic()
+            if failures == 1 or failures % 5 == 0:
+                logger.warning(
+                    "worker_redis_retrying",
+                    attempt=failures,
+                    max_retries=self._retries,
+                    error=f"{type(error).__name__}: {error}",
+                )
+            await fail(error)
+
+        try:
+            result = await super().call_with_retry(do, logged_fail)
+        except Exception as e:
+            if failures:
+                logger.error(
+                    "worker_redis_retry_exhausted",
+                    attempts=failures,
+                    waited_s=round(time.monotonic() - started, 1),
+                    error=f"{type(e).__name__}: {e}",
+                )
+            raise
+        if failures:
+            logger.info(
+                "worker_redis_recovered",
+                attempts=failures,
+                waited_s=round(time.monotonic() - started, 1),
+            )
+        return result
+
+
 def _worker_redis_settings() -> RedisSettings:
     """워커 전용: Redis 장애 동안 죽지 않고 기다렸다가 회복되면 바로 이어서 처리한다.
 
@@ -87,7 +144,7 @@ def _worker_redis_settings() -> RedisSettings:
     # 명령 재시도 밖에서 connect() 를 부르고, 그 안의 재시도는 연결 거부(OSError)를 대상에 넣지 않아
     # 즉시 예외가 난다. 0.5초마다 큐를 조회하는 워커는 장애 중 대부분 이 경로를 탄다
     # (scripts/verify_worker_redis_retry.py 에서 재현·확인).
-    s.retry = Retry(
+    s.retry = _LoggingRetry(
         ExponentialBackoff(cap=10, base=0.5),
         retries=30,
         # 타입 선언은 RedisError 만 받지만 구현은 isinstance 비교라 OSError 도 동작(검증 스크립트 idle 경로)
